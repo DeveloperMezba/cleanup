@@ -1,5 +1,4 @@
 
-
 name: Build Cleanup AppImage
 
 on:
@@ -19,10 +18,12 @@ permissions:
   contents: read
 
 jobs:
-  build-appimage:
+  build:
+    name: Build Linux AppImage
     runs-on: ubuntu-22.04
+
     steps:
-      - name: Check out source
+      - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Set up Python
@@ -31,7 +32,7 @@ jobs:
           python-version: "3.11"
           cache: pip
 
-      - name: Install system build dependencies
+      - name: Install system dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y \
@@ -42,6 +43,18 @@ jobs:
             libgl1 \
             libglib2.0-0 \
             libdbus-1-3 \
+            libfontconfig1 \
+            libxrender1 \
+            libxi6 \
+            libxkbcommon0 \
+            libxcb-xinerama0 \
+            libxcb-icccm4 \
+            libxcb-keysyms1 \
+            libxcb-randr0 \
+            libxcb-shape0 \
+            libxcb-xfixes0 \
+            libxcb-render-util0 \
+            libxcb-image0 \
             wget \
             file \
             desktop-file-utils
@@ -49,42 +62,16 @@ jobs:
       - name: Install Python dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install PyQt6 psutil pyinstaller pillow
+          pip install PyQt6 psutil pyinstaller pillow
 
-      - name: Create AppDir metadata and icon
+      - name: Verify source file
         run: |
-          mkdir -p AppDir/usr/bin AppDir/usr/share/icons/hicolor/256x256/apps
+          test -f cleanup_gui.py || {
+            echo "ERROR: cleanup_gui.py was not found in repository root."
+            exit 1
+          }
 
-          cat > AppDir/cleanup-app.desktop <<'EOF'
-          [Desktop Entry]
-          Type=Application
-          Name=Cleanup App
-          Comment=Linux RAM and disk cleanup utility
-          Exec=CleanupApp
-          Icon=cleanup-app
-          Categories=System;Utility;
-          Terminal=false
-          StartupNotify=true
-          EOF
-
-          python - <<'PY'
-          from PIL import Image, ImageDraw
-          size = 256
-          image = Image.new("RGBA", (size, size), (13, 15, 36, 255))
-          draw = ImageDraw.Draw(image)
-          draw.rounded_rectangle((18, 18, 238, 238), radius=54, fill=(79, 107, 255, 255))
-          draw.rounded_rectangle((48, 48, 208, 208), radius=38, fill=(25, 31, 74, 255))
-          # Simple cleanup/refresh mark
-          draw.arc((66, 66, 190, 190), start=35, end=315, fill=(155, 92, 255, 255), width=18)
-          draw.polygon([(177, 62), (202, 73), (183, 94)], fill=(255, 255, 255, 255))
-          draw.rounded_rectangle((91, 112, 165, 128), radius=8, fill=(255, 255, 255, 255))
-          draw.rounded_rectangle((91, 141, 165, 157), radius=8, fill=(94, 234, 212, 255))
-          image.save("AppDir/usr/share/icons/hicolor/256x256/apps/cleanup-app.png")
-          PY
-
-          cp AppDir/usr/share/icons/hicolor/256x256/apps/cleanup-app.png AppDir/cleanup-app.png
-
-      - name: Build standalone application with PyInstaller
+      - name: Build application with PyInstaller
         run: |
           pyinstaller \
             --noconfirm \
@@ -95,5 +82,113 @@ jobs:
             --collect-all psutil \
             cleanup_gui.py
 
-          cp -a dist/CleanupApp/. AppDir/usr/bin/
+      - name: Prepare AppDir
+        run: |
+          mkdir -p AppDir/usr/bin
+          mkdir -p AppDir/usr/share/icons/hicolor/256x256/apps
 
+          cp -r dist/CleanupApp AppDir/usr/bin/
+
+      - name: Create application icon
+        run: |
+          python - <<'PY'
+          from PIL import Image, ImageDraw
+
+          size = 256
+          image = Image.new("RGBA", (size, size), (20, 25, 35, 255))
+          draw = ImageDraw.Draw(image)
+
+          draw.rounded_rectangle(
+              (18, 18, 238, 238),
+              radius=48,
+              fill=(35, 115, 190, 255)
+          )
+
+          draw.text(
+              (72, 85),
+              "C",
+              fill=(255, 255, 255, 255),
+              stroke_width=2
+          )
+
+          image.save("AppDir/cleanup-app.png")
+          image.save(
+              "AppDir/usr/share/icons/hicolor/256x256/apps/cleanup-app.png"
+          )
+          PY
+
+      - name: Create desktop entry
+        run: |
+          cat > AppDir/cleanup-app.desktop <<'EOF'
+          [Desktop Entry]
+          Type=Application
+          Name=Cleanup App
+          Comment=System Cleanup Utility
+          Exec=AppRun
+          Icon=cleanup-app
+          Categories=System;Utility;
+          Terminal=false
+          StartupNotify=true
+          EOF
+
+      - name: Create AppRun
+        run: |
+          cat > AppDir/AppRun <<'EOF'
+          #!/bin/bash
+          HERE="$(dirname "$(readlink -f "$0")")"
+          exec "$HERE/usr/bin/CleanupApp/CleanupApp" "$@"
+          EOF
+
+          chmod +x AppDir/AppRun
+
+      - name: Download AppImage tools
+        run: |
+          wget -q \
+            https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage \
+            -O linuxdeploy
+
+          wget -q \
+            https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-x86_64.AppImage \
+            -O appimagetool
+
+          chmod +x linuxdeploy appimagetool
+
+      - name: Package AppImage
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: |
+          export APPIMAGETOOL="$PWD/appimagetool"
+
+          ./linuxdeploy \
+            --appdir AppDir \
+            --executable AppDir/usr/bin/CleanupApp/CleanupApp \
+            --desktop-file AppDir/cleanup-app.desktop \
+            --icon-file AppDir/cleanup-app.png \
+            --output appimage
+
+      - name: Rename AppImage
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+
+          if [[ "$GITHUB_REF_TYPE" != "tag" ]]; then
+            VERSION="0.1.${GITHUB_RUN_NUMBER}"
+          fi
+
+          APPIMAGE=$(find . -maxdepth 1 -name "*.AppImage" ! -name "linuxdeploy*" ! -name "appimagetool*" | head -n 1)
+
+          if [[ -z "$APPIMAGE" ]]; then
+            echo "ERROR: AppImage was not generated."
+            exit 1
+          fi
+
+          mv "$APPIMAGE" "Cleanup-App-${VERSION}-x86_64.AppImage"
+
+          chmod +x "Cleanup-App-${VERSION}-x86_64.AppImage"
+
+      - name: Upload AppImage artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Cleanup-App-AppImage
+          path: Cleanup-App-*-x86_64.AppImage
+          if-no-files-found: error
+          retention-days: 30
